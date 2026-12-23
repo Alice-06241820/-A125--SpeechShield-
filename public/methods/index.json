@@ -1,4 +1,7 @@
 [
   "image_watermark.json",
-  "audio_marker.json"
+  "convert_image.json",
+  "audio_marker.json",
+  "speechshield.json",
+  "asr.json"
 ]
