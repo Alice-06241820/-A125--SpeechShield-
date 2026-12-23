@@ -8,19 +8,14 @@ Usage:
   ./ss.sh --download-audio [--audio-dir DIR]
   ./ss.sh --train [--model-dir DIR] [--audio-dir DIR]
   ./ss.sh --speechshield --audio AUDIOFILE [--model-dir DIR] [--checkpoint PATH] [METHOD OPTIONS]
-  ./ss.sh --asr --audio AUDIOFILE [--model MODELFILE] [--output TEXTFILE]
 
 Options:
   --download-models    Download or reuse Whisper tiny.pt and large-v3.pt.
   --download-audio     Download sample training audio and one test audio file.
   --train              Generate pseudo labels and train SpeechShield NER.
   --speechshield       Compare local ASR, cloud ASR, and SpeechShield output.
-  --asr                Transcribe speech in an audio file to text.
   --model-dir DIR      Whisper model directory. Default: ./whisper_models
   --audio-dir DIR      Audio directory. Default: ./audio
-  --audio PATH         Audio file for --speechshield or --asr.
-  --model PATH         Whisper .pt model file for --asr. Default: local large-v3.pt
-  --output PATH        Text output path for --asr. Default: stdout
   --checkpoint PATH    NER checkpoint. Default: ckpt/ner.pt
   --labels PATH        Label JSONL for training. Default: data/train.jsonl
   --epochs N           NER epochs for --train. Default: 10
@@ -68,8 +63,6 @@ AUDIO_DIR="./audio"
 CHECKPOINT_PATH="ckpt/ner.pt"
 LABELS_PATH="data/train.jsonl"
 TEST_AUDIO=""
-OUTPUT_PATH=""
-ASR_MODEL_PATH=""
 EPOCHS="10"
 BATCH="4"
 LR="1e-3"
@@ -216,20 +209,6 @@ EOF
   fi
 }
 
-check_python_asr_deps() {
-  if ! "$PYTHON_BIN" - <<'PY' >/dev/null 2>&1
-import whisper
-PY
-  then
-    cat >&2 <<EOF
-Missing Python ASR dependency.
-
-Install it with:
-  $PYTHON_BIN -m pip install -r speechshield/requirements.txt
-EOF
-    exit 1
-  fi
-}
 
 check_python_training_deps() {
   if ! "$PYTHON_BIN" - <<'PY' >/dev/null 2>&1
@@ -552,119 +531,6 @@ print(json.dumps({
 PY
 }
 
-run_asr() {
-  local audio_abs output_abs model_path_abs model_dir_abs
-  if [[ -z "$TEST_AUDIO" ]]; then
-    echo "--asr requires --audio AUDIOFILE" >&2
-    exit 2
-  fi
-  audio_abs="$(abs_path "$TEST_AUDIO")"
-  model_dir_abs="$(abs_path "$MODEL_DIR")"
-
-  require_ffmpeg
-  check_python_asr_deps
-  require_file "$audio_abs" "Audio file not found: $audio_abs"
-  if [[ -n "$ASR_MODEL_PATH" ]]; then
-    model_path_abs="$(abs_path "$ASR_MODEL_PATH")"
-    require_file "$model_path_abs" "ASR model file not found: $model_path_abs"
-  else
-    require_model large-v3
-    model_path_abs="$(find_model_checkpoint large-v3)"
-  fi
-
-  if [[ -n "$OUTPUT_PATH" ]]; then
-    output_abs="$(abs_path "$OUTPUT_PATH")"
-    mkdir -p "$(dirname "$output_abs")"
-  else
-    output_abs=""
-  fi
-
-  # Loading large-v3 on a CPU host needs ~7 GB of RAM. Two concurrent loads
-  # (e.g. a stale web-console request plus a CLI run) get OOM-killed, so let
-  # the jobs queue instead of fighting over memory.
-  local lock_fd
-  exec {lock_fd}>"${TMPDIR:-/tmp}/speechshield-asr.lock"
-  if ! flock -w 600 "$lock_fd"; then
-    echo "Timed out waiting for another ASR job to release the memory lock." >&2
-    exit 1
-  fi
-
-  "$PYTHON_BIN" - "$audio_abs" "$model_path_abs" "$output_abs" "$ROOT_DIR" <<'PY'
-import sys
-import threading
-import time
-
-sys.path.insert(0, sys.argv[4])
-
-import tqdm
-
-from speechshield.speechshield import load_whisper_model
-
-
-def progress(message):
-    """Emit a machine-readable progress line consumed by /asr/process_stream."""
-    print(f"PROGRESS: {message}", file=sys.stderr, flush=True)
-
-
-class ReportingTqdm(tqdm.tqdm):
-    """Replace Whisper's console bar with coarse progress events every 10%."""
-
-    def __init__(self, *args, **kwargs):
-        kwargs["disable"] = True
-        super().__init__(*args, **kwargs)
-        self._frames = 0
-        self._last_bucket = -1
-
-    def update(self, n=1):
-        super().update(n)
-        # A disabled tqdm does not advance its own counter, so count here.
-        self._frames += n
-        if not self.total:
-            return
-        bucket = int(self._frames * 10 / self.total)
-        if bucket > self._last_bucket:
-            self._last_bucket = bucket
-            progress(f"转写进度：{min(100, bucket * 10)}%（{self._frames}/{self.total} 帧）")
-
-
-tqdm.tqdm = ReportingTqdm
-
-audio, model_path, output_path = sys.argv[1:4]
-
-# whisper.load_model() reads the fp16 checkpoint into heap memory and then
-# builds a second fp32 copy of all weights (~2x).  The project helper assigns
-# the fp16 tensors without copying and int8-quantizes Large models on CPU,
-# keeping large-v3 within RAM and several times faster.
-progress(f"正在准备 Whisper checkpoint：{model_path}")
-stop_heartbeat = threading.Event()
-started_at = time.monotonic()
-
-
-def heartbeat():
-    while not stop_heartbeat.wait(10):
-        progress(f"仍在处理中… 已等待 {int(time.monotonic() - started_at)} 秒（加载模型或转写音频）。")
-
-
-threading.Thread(target=heartbeat, daemon=True).start()
-try:
-    model = load_whisper_model(model_path, device="cpu")
-    progress("模型已加载，开始转写音频（CPU 推理，首次加载可能较慢）。")
-    result = model.transcribe(audio, task="transcribe", verbose=False)
-finally:
-    stop_heartbeat.set()
-progress("转写完成，正在写出文本结果。")
-text = (result.get("text") or "").strip()
-
-if output_path:
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.write("\n")
-    print(f"ASR transcript written to: {output_path}", file=sys.stderr)
-else:
-    print(text)
-PY
-}
-
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --download-models)
@@ -683,10 +549,6 @@ while [[ $# -gt 0 ]]; do
       set_action "speechshield"
       shift
       ;;
-    --asr)
-      set_action "asr"
-      shift
-      ;;
     --model-dir)
       MODEL_DIR="${2:-}"
       shift 2
@@ -697,14 +559,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --audio)
       TEST_AUDIO="${2:-}"
-      shift 2
-      ;;
-    --output)
-      OUTPUT_PATH="${2:-}"
-      shift 2
-      ;;
-    --model)
-      ASR_MODEL_PATH="${2:-}"
       shift 2
       ;;
     --checkpoint)
@@ -773,8 +627,6 @@ elif [[ "$ACTION" == "train" ]]; then
   train_speechshield
 elif [[ "$ACTION" == "speechshield" ]]; then
   run_speechshield_comparison
-elif [[ "$ACTION" == "asr" ]]; then
-  run_asr
 else
   usage >&2
   exit 2

@@ -1,10 +1,7 @@
 export const identifier = /^[a-z][a-z0-9_]{1,63}$/;
 export const kinds = ['image', 'audio', 'video'];
-export const reportKinds = [...kinds, 'text', 'json'];
-export const categories = ['内容水印', '主动防御', '语音识别'];
 export const parameterTypes = ['text', 'textarea', 'number', 'integer', 'select', 'boolean'];
 export const kindLabels = { image: '图像', audio: '音频', video: '视频' };
-export const exampleKindLabels = { ...kindLabels, text: '文本', json: 'JSON' };
 
 export function safeUrl(value, base = globalThis.location?.href || 'http://localhost/') {
   if (typeof value !== 'string' || !value.trim()) throw new Error('素材或接口地址不能为空。');
@@ -21,7 +18,7 @@ export function validateManifest(method) {
   for (const field of ['title', 'summary', 'description', 'team', 'version']) {
     if (typeof method[field] !== 'string' || !method[field].trim()) throw new Error(`请填写 ${field}。`);
   }
-  if (!categories.includes(method.category)) throw new Error(`请选择分类：${categories.join('、')}。`);
+  if (!['内容水印', '主动防御'].includes(method.category)) throw new Error('请选择内容水印或主动防御分类。');
   if (!Array.isArray(method.inputs) || !method.inputs.length || method.inputs.length > 8) throw new Error('每个方法需要 1–8 个素材输入。');
   const names = new Set();
   for (const input of method.inputs) {
@@ -50,15 +47,14 @@ export function validateManifest(method) {
   for (const example of method.examples) {
     if (!example.title?.trim() || !example.description?.trim()) throw new Error('样例需要标题与效果说明。');
     for (const item of [example.input, example.output]) {
-      if (!item || !reportKinds.includes(item.kind)) throw new Error('样例需要输入、输出素材及其类型。');
+      if (!item || !kinds.includes(item.kind)) throw new Error('样例需要输入、输出素材及其类型。');
       safeUrl(item.src);
     }
   }
   if (method.adapter?.type === 'http') {
-    const endpoint = method.adapter.endpoint;
-    if (typeof endpoint !== 'string' || !/^(https?:\/\/|\/)/.test(endpoint)) throw new Error('算法接口需要完整的 HTTP(S) 地址，或以 / 开头的同源路径。');
-    safeUrl(endpoint);
-  } else if (method.adapter?.type !== 'browser' || !['image_watermark', 'image_negative', 'audio_marker'].includes(method.adapter.handler)) {
+    if (!/^(https?:\/\/|\/)/.test(method.adapter.endpoint)) throw new Error('算法接口需要 HTTP(S) 地址或同源路径。');
+    safeUrl(method.adapter.endpoint);
+  } else if (method.adapter?.type !== 'browser' || !['image_watermark', 'audio_marker'].includes(method.adapter.handler)) {
     throw new Error('请选择 HTTP 接口或平台内置的浏览器示例。');
   }
   return method;

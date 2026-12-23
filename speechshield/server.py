@@ -37,10 +37,8 @@ DEFAULT_WHISPER_MODEL_DIR = os.environ.get("SPEECHSHIELD_WHISPER_MODEL_DIR", "./
 MAX_UPLOAD_MB = float(os.environ.get("SPEECHSHIELD_MAX_UPLOAD_MB", "100"))
 MAX_UPLOAD_BYTES = int(MAX_UPLOAD_MB * 1024 * 1024)
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SS_SCRIPT = REPO_ROOT / "ss.sh"
-ASR_MODEL_DIR = Path(os.environ.get("SPEECHSHIELD_WHISPER_MODEL_DIR", DEFAULT_WHISPER_MODEL_DIR))
-ASR_MODELS = ("large-v3", "tiny")
-ASR_TIMEOUT_SECONDS = int(os.environ.get("SPEECHSHIELD_ASR_TIMEOUT", str(30 * 60)))
+WHISPER_MODEL_DIR = Path(os.environ.get("SPEECHSHIELD_WHISPER_MODEL_DIR", DEFAULT_WHISPER_MODEL_DIR))
+WHISPER_MODELS = ("large-v3", "tiny")
 
 app = FastAPI(title="SpeechShield adapter", version="1.0.0")
 app.add_middleware(
@@ -96,11 +94,11 @@ def _result_url(run_id: str, filename: str) -> str:
     return f"/results/{run_id}/{filename}"
 
 
-def _find_asr_model(name: str) -> Path | None:
+def _find_whisper_model(name: str) -> Path | None:
     """Resolve an ASR model name to a local Whisper checkpoint, like ss.sh does."""
     candidates = [
-        ASR_MODEL_DIR / f"{name}.pt",
-        ASR_MODEL_DIR / "whisper" / f"{name}.pt",
+        WHISPER_MODEL_DIR / f"{name}.pt",
+        WHISPER_MODEL_DIR / "whisper" / f"{name}.pt",
         REPO_ROOT / "whisper_models" / f"{name}.pt",
         REPO_ROOT / "whisper_models" / "whisper" / f"{name}.pt",
         REPO_ROOT / "models" / f"{name}.pt",
@@ -120,7 +118,7 @@ def health() -> dict[str, str]:
         "status": "ok",
         "ner_checkpoint": "ok" if checkpoint_ok else "missing",
         "cached_engines": str(len(_ENGINE_CACHE)),
-        "asr_models": ",".join(name for name in ASR_MODELS if _find_asr_model(name)) or "missing",
+        "whisper_models": ",".join(name for name in WHISPER_MODELS if _find_whisper_model(name)) or "missing",
     }
 
 
@@ -509,258 +507,6 @@ async def process_stream(
         finally:
             if not task.done():
                 task.cancel()
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
-
-    return StreamingResponse(events(), media_type="application/x-ndjson",
-                             headers={"X-Accel-Buffering": "no",
-                                      "Cache-Control": "no-cache"})
-
-
-PROGRESS_PREFIX = "PROGRESS:"
-
-
-def _asr_request_config(method_id: str, parameters: str) -> tuple[str, Path] | JSONResponse:
-    """Validate the shared ASR request fields used by both endpoints."""
-    if method_id != "asr":
-        return _error(400, "Unsupported method_id.")
-    try:
-        params = json.loads(parameters or "{}")
-    except json.JSONDecodeError:
-        return _error(400, "parameters must be valid JSON.")
-    if not isinstance(params, dict):
-        return _error(400, "parameters must be a JSON object.")
-
-    model_name = str(params.get("model", "tiny"))
-    if model_name not in ASR_MODELS:
-        return _error(400, f"Unsupported ASR model: {model_name}.")
-
-    checkpoint = _find_asr_model(model_name)
-    if checkpoint is None:
-        return _error(
-            400,
-            f"缺少 Whisper {model_name} 模型。请先运行 ./ss.sh --download-models，"
-            f"或把 {model_name}.pt 放入 Whisper 模型目录。",
-        )
-    return model_name, checkpoint
-
-
-def _asr_transcript(transcript_path: Path, stdout: bytes) -> str:
-    if transcript_path.is_file():
-        text = transcript_path.read_text(encoding="utf-8").strip()
-    else:
-        text = stdout.decode("utf-8", errors="replace").strip()
-    transcript_path.write_text(text + ("\n" if text else ""), encoding="utf-8")
-    return text
-
-
-def _asr_output_text(log_lines: list[str], stdout: bytes, text: str) -> str:
-    """Combine everything `ss.sh --asr` printed with its final transcript."""
-    lines: list[str] = []
-    for raw in log_lines:
-        line = raw
-        if line.startswith(PROGRESS_PREFIX):
-            line = line[len(PROGRESS_PREFIX):].strip()
-        if line:
-            lines.append(line)
-    stdout_text = stdout.decode("utf-8", errors="replace").strip()
-    body = f"=== ASR transcript ===\n{text}"
-    if stdout_text and stdout_text != text:
-        body += f"\n\n=== ss.sh stdout ===\n{stdout_text}"
-    log_text = "\n".join(lines).strip()
-    return f"{log_text}\n\n{body}".strip() if log_text else body
-
-
-def _asr_payload(run_id: str, model_name: str, text: str,
-                 output_text: str | None = None) -> dict[str, Any]:
-    artifacts = [
-        _artifact(run_id, "text", "转写文本 / transcript", "transcript.txt", text),
-    ]
-    if output_text:
-        artifacts.append(
-            _artifact(run_id, "text", "ss.sh output", "ss_output.log", output_text))
-    return {
-        "message": f"Automatic speech recognition completed with Whisper-{model_name}.",
-        "artifacts": artifacts,
-    }
-
-
-def _asr_command(temp_path: Path, checkpoint: Path, transcript_path: Path) -> list[str]:
-    return [
-        str(SS_SCRIPT), "--asr",
-        "--audio", str(temp_path),
-        "--model", str(checkpoint),
-        "--output", str(transcript_path),
-    ]
-
-
-@app.post("/asr/process", response_model=None)
-async def asr_process(
-    audio: UploadFile = File(...),
-    method_id: str = Form("asr"),
-    parameters: str = Form("{}"),
-):
-    """Transcribe uploaded audio by invoking `ss.sh --asr --audio <file>`.
-
-    The transcript is returned as a text artifact with inline `content` so the
-    web result panel can display it, and is also written to transcript.txt for
-    download.  Only the uploaded file is used; the original filename is never
-    passed to the shell.
-    """
-    config = _asr_request_config(method_id, parameters)
-    if isinstance(config, JSONResponse):
-        return config
-    model_name, checkpoint = config
-
-    temp_path = await _save_upload(audio)
-    if isinstance(temp_path, JSONResponse):
-        return temp_path
-
-    run_id = uuid.uuid4().hex
-    output_dir = OUTPUT_ROOT / run_id
-    output_dir.mkdir(parents=True, exist_ok=True)
-    transcript_path = output_dir / "transcript.txt"
-
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *_asr_command(temp_path, checkpoint, transcript_path),
-            cwd=str(REPO_ROOT),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=ASR_TIMEOUT_SECONDS
-            )
-        except asyncio.TimeoutError:
-            process.kill()
-            await process.communicate()
-            return _error(
-                504,
-                f"自动语音识别超时（超过 {ASR_TIMEOUT_SECONDS} 秒）。"
-                "请尝试更短的音频或 Tiny 模型。",
-            )
-    except OSError as exc:
-        return _error(500, f"无法启动 ss.sh --asr：{exc}")
-    finally:
-        try:
-            os.unlink(temp_path)
-        except OSError:
-            pass
-
-    stderr_text = stderr.decode("utf-8", errors="replace").strip()
-    if process.returncode != 0:
-        return _error(500, f"ss.sh --asr 执行失败：{stderr_text[-500:] or 'unknown error'}")
-
-    text = _asr_transcript(transcript_path, stdout)
-    output_text = _asr_output_text(stderr_text.splitlines(), stdout, text)
-    return _asr_payload(run_id, model_name, text, output_text)
-
-
-@app.post("/asr/process_stream", response_model=None)
-async def asr_process_stream(
-    audio: UploadFile = File(...),
-    method_id: str = Form("asr"),
-    parameters: str = Form("{}"),
-):
-    """Same ASR request, streamed as NDJSON progress events for the web page.
-
-    `ss.sh --asr` prints `PROGRESS: ...` lines on stderr at each stage (and
-    every 10% of frames while decoding).  They are relayed as `{"type":"log"}`
-    events, followed by a single `{"type":"result"}` or `{"type":"error"}`.
-    """
-    config = _asr_request_config(method_id, parameters)
-    if isinstance(config, JSONResponse):
-        return config
-    model_name, checkpoint = config
-
-    temp_path = await _save_upload(audio)
-    if isinstance(temp_path, JSONResponse):
-        return temp_path
-
-    run_id = uuid.uuid4().hex
-    output_dir = OUTPUT_ROOT / run_id
-    output_dir.mkdir(parents=True, exist_ok=True)
-    transcript_path = output_dir / "transcript.txt"
-
-    async def events():
-        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        log_lines: list[str] = []
-        started = f"音频已上传，开始识别（Whisper-{model_name}，{checkpoint.name}）。"
-        log_lines.append(started)
-        yield json.dumps({"type": "log", "line": started}, ensure_ascii=False) + "\n"
-
-        process = None
-        try:
-            process = await asyncio.create_subprocess_exec(
-                *_asr_command(temp_path, checkpoint, transcript_path),
-                cwd=str(REPO_ROOT),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except OSError as exc:
-            error = f"无法启动 ss.sh --asr：{exc}"
-            log_lines.append(error)
-            yield json.dumps({"type": "error", "error": error}, ensure_ascii=False) + "\n"
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
-            return
-
-        async def pump() -> None:
-            try:
-                async with asyncio.timeout(ASR_TIMEOUT_SECONDS):
-                    async for raw in process.stderr:
-                        line = raw.decode("utf-8", errors="replace").strip()
-                        if not line:
-                            continue
-                        log_lines.append(line)
-                        message = (line[len(PROGRESS_PREFIX):].strip()
-                                   if line.startswith(PROGRESS_PREFIX) else line)
-                        if message:
-                            await queue.put({"type": "log", "line": message})
-                    stdout = await process.stdout.read()
-                    returncode = await process.wait()
-                if returncode != 0:
-                    detail = "\n".join(log_lines[-8:])[-500:] or "unknown error"
-                    await queue.put({"type": "error", "error": f"ss.sh --asr 执行失败：{detail}"})
-                else:
-                    text = _asr_transcript(transcript_path, stdout)
-                    output_text = _asr_output_text(log_lines, stdout, text)
-                    await queue.put({"type": "log", "line": "=== ASR transcript ==="})
-                    for line in text.splitlines():
-                        await queue.put({"type": "log", "line": line})
-                    await queue.put({
-                        "type": "result",
-                        "result": _asr_payload(run_id, model_name, text, output_text),
-                    })
-            except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
-                await queue.put({
-                    "type": "error",
-                    "error": f"自动语音识别超时（超过 {ASR_TIMEOUT_SECONDS} 秒）。请尝试更短的音频或 Tiny 模型。",
-                })
-            except Exception as exc:
-                await queue.put({"type": "error", "error": f"ASR 处理失败：{exc}"})
-            finally:
-                await queue.put(None)
-
-        task = asyncio.create_task(pump())
-        try:
-            while True:
-                event = await queue.get()
-                if event is None:
-                    break
-                yield json.dumps(event, ensure_ascii=False) + "\n"
-        finally:
-            if not task.done():
-                task.cancel()
-            if process.returncode is None:
-                process.kill()
             try:
                 os.unlink(temp_path)
             except OSError:

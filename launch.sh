@@ -6,7 +6,7 @@ usage() {
 Usage:
   ./launch.sh [action] [options]
 
-Starts the Algorithm Research Frontend and the SpeechShield/ASR adapter service.
+Starts the Algorithm Research Frontend and the SpeechShield adapter service.
 
 Actions (choose at most one; options without an action run in the foreground):
   --start             Start the services in the background and keep them running
@@ -289,14 +289,13 @@ require_file "$VITE_BIN" "Missing Vite executable: $VITE_BIN. Run npm install fi
 if [[ "$START_SPEECHSHIELD" == "1" ]]; then
   check_python_runtime_deps
   if [[ ! -f "$CHECKPOINT_ABS" ]]; then
-    echo "Warning: SpeechShield checkpoint is missing: $CHECKPOINT_ABS. The SpeechShield method will be unavailable, but ASR still works. Train it with ./ss.sh --train." >&2
+    echo "Warning: SpeechShield checkpoint is missing: $CHECKPOINT_ABS. The SpeechShield method will be unavailable. Train it with ./ss.sh --train." >&2
   fi
   if ! find_model_checkpoint tiny >/dev/null 2>&1 && ! find_model_checkpoint large-v3 >/dev/null 2>&1; then
     echo "Missing Whisper models. Run ./ss.sh --download-models before launching." >&2
     exit 1
   fi
   require_file "public/methods/speechshield.json" "Missing front-end plugin manifest: public/methods/speechshield.json."
-  require_file "public/methods/asr.json" "Missing front-end plugin manifest: public/methods/asr.json."
   if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "Missing dependency: ffmpeg. Install ffmpeg before launching the audio services." >&2
     exit 1
@@ -309,10 +308,10 @@ launch_backend() {
   export SPEECHSHIELD_NER_CHECKPOINT="$CHECKPOINT_ABS"
   export SPEECHSHIELD_WHISPER_MODEL_DIR="$MODEL_DIR"
   if curl -sS "http://$HOST:$SPEECH_PORT/health" >/dev/null 2>&1; then
-    echo "SpeechShield/ASR adapter already running at http://$HOST:$SPEECH_PORT/; reusing it."
+    echo "SpeechShield adapter already running at http://$HOST:$SPEECH_PORT/; reusing it."
     return 0
   fi
-  echo "Starting SpeechShield/ASR adapter:"
+  echo "Starting SpeechShield adapter:"
   echo "  Python: $PYTHON_BIN"
   echo "  SPEECHSHIELD_NER_CHECKPOINT=\"$SPEECHSHIELD_NER_CHECKPOINT\""
   echo "  SPEECHSHIELD_WHISPER_MODEL_DIR=\"$SPEECHSHIELD_WHISPER_MODEL_DIR\""
@@ -331,19 +330,19 @@ launch_backend() {
       break
     fi
     if ! kill -0 "$SPEECH_PID" 2>/dev/null; then
-      echo "SpeechShield/ASR adapter exited during startup. Check $SERVICE_LOG." >&2
+      echo "SpeechShield adapter exited during startup. Check $SERVICE_LOG." >&2
       exit 1
     fi
     sleep 0.5
   done
   if [[ "$ready" != "1" ]]; then
-    echo "SpeechShield/ASR adapter did not become healthy at http://$HOST:$SPEECH_PORT/health within 15 seconds." >&2
+    echo "SpeechShield adapter did not become healthy at http://$HOST:$SPEECH_PORT/health within 15 seconds." >&2
     exit 1
   fi
 }
 
 launch_frontend() {
-  echo "Starting Algorithm Research Frontend with SpeechShield and ASR plugins..."
+  echo "Starting Algorithm Research Frontend with the SpeechShield plugin..."
   local -a command=("$VITE_BIN" --host "$WEB_HOST" --port "$WEB_PORT" --strictPort --configLoader native)
   if [[ "$DAEMON" == "1" ]]; then
     nohup "${command[@]}" >>"$WEB_LOG" 2>&1 </dev/null &
@@ -391,7 +390,6 @@ if [[ "$DAEMON" == "1" ]]; then
   echo "Web log:      $WEB_LOG"
   if [[ "$START_SPEECHSHIELD" == "1" ]]; then
     echo "SpeechShield: http://$HOST:$SPEECH_PORT/process"
-    echo "ASR:          http://$HOST:$SPEECH_PORT/asr/process"
     echo "Adapter log:  $SERVICE_LOG"
   fi
   echo "Stop with:    ./launch.sh --stop"
@@ -404,7 +402,6 @@ echo "Services are starting."
 echo "Frontend:     http://$WEB_HOST:$WEB_PORT/"
 if [[ "$START_SPEECHSHIELD" == "1" ]]; then
   echo "SpeechShield: http://$HOST:$SPEECH_PORT/process"
-  echo "ASR:          http://$HOST:$SPEECH_PORT/asr/process"
 fi
 echo "Press Ctrl-C to stop all services."
 echo

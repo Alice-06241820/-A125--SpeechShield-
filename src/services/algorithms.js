@@ -68,36 +68,6 @@ async function watermarkImage(file, parameters, signal) {
   } finally { image.close(); }
 }
 
-export function invertImageData(imageData) {
-  const { data } = imageData;
-  for (let index = 0; index < data.length; index += 4) {
-    data[index] = 255 - data[index];
-    data[index + 1] = 255 - data[index + 1];
-    data[index + 2] = 255 - data[index + 2];
-  }
-  return imageData;
-}
-
-async function convertImageNegative(file, parameters, signal) {
-  const image = await createImageBitmap(file);
-  try {
-    signal.throwIfAborted();
-    const width = Math.max(1, Math.round(image.width * parameters.resize_rate));
-    const height = Math.max(1, Math.round(image.height * parameters.resize_rate));
-    if (width * height > 24000000) throw new Error('输出图像过大，请降低 resize rate 或使用更小的输入图像。');
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext('2d');
-    context.drawImage(image, 0, 0, width, height);
-    signal.throwIfAborted();
-    context.putImageData(invertImageData(context.getImageData(0, 0, width, height)), 0, 0);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-    if (!blob) throw new Error('图像导出失败。');
-    return { artifacts: [{ blob, kind: 'image', label: 'Negative image', filename: 'negative_image.png' }], message: '已在当前浏览器中完成图像负片转换。' };
-  } finally { image.close(); }
-}
-
 async function markAudio(file, parameters, signal) {
   const context = new AudioContext();
   try {
@@ -171,7 +141,6 @@ export async function runAlgorithm(method, files, values, signal, onProgress) {
   const parameters = normalizeParameters(method, values);
   if (method.adapter.type === 'browser') {
     if (method.adapter.handler === 'image_watermark') return watermarkImage(files.image, parameters, signal);
-    if (method.adapter.handler === 'image_negative') return convertImageNegative(files.image, parameters, signal);
     return markAudio(files.audio, parameters, signal);
   }
   const endpoint = safeUrl(method.adapter.endpoint);
@@ -180,7 +149,6 @@ export async function runAlgorithm(method, files, values, signal, onProgress) {
   body.append('method_id', method.id);
   body.append('parameters', JSON.stringify(parameters));
   if (method.id === 'speechshield') return runProgressStream(endpoint, body, signal, onProgress, 'SpeechShield');
-  if (method.id === 'asr') return runProgressStream(endpoint, body, signal, onProgress, 'ASR');
   let response;
   try { response = await fetch(endpoint, { method: 'POST', body, signal, credentials: 'omit' }); }
   catch (error) {

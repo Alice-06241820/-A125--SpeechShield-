@@ -12,9 +12,9 @@ SpeechShield 在本地定位语音中的敏感实体，用白噪声掩码对应�
 
 ## 成果入口
 
-- 成果仓库：<https://github.com/Alice-06241820/algorithm_research_frontend>
-- 当前提交分支：[`speechshield-submission-draft`](https://github.com/Alice-06241820/algorithm_research_frontend/tree/speechshield-submission-draft)
-- 根目录运行说明：[`README.md`](https://github.com/Alice-06241820/algorithm_research_frontend/blob/speechshield-submission-draft/README.md)
+- 成果仓库：<https://github.com/Alice-06241820/-A125--SpeechShield->
+- 当前提交分支：[`speechshield-submission-draft`](https://github.com/Alice-06241820/-A125--SpeechShield-/tree/speechshield-submission-draft)
+- 根目录运行说明：[`README.md`](https://github.com/Alice-06241820/-A125--SpeechShield-/blob/speechshield-submission-draft/README.md)
 - 方法配置：[`public/methods/speechshield.json`](public/methods/speechshield.json)，并已登记到 `public/methods/index.json`
 - 算法实现：[SpeechShield 核心代码](speechshield/speechshield.py)、[HTTP 服务](speechshield/server.py)、[训练与评估代码](speechshield/train.py)
 - 实验流程：[SLURP 复现说明](repro/README.md)
@@ -86,7 +86,7 @@ python repro/spacy/summarize.py
 
 ## 提交自查
 
-- [ ] 标题包含实际组号与明确选题，每组复用同一个成果 PR。
+- [x] 标题包含实际组号与明确选题，每组复用同一个成果 PR。
 - [x] 已重写本组提交分支根目录的 `README.md`，不是平台模板或 baseline README 的原样副本。
 - [x] README 写明本组实现内容、输入输出、参数、环境与可操作的运行步骤。
 - [x] 所有附加文档都在根目录 README 中有可点击入口。

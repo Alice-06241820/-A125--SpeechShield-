@@ -20,7 +20,6 @@ export default {
         changeOrigin: true,
         rewrite: path => path.replace(/^\/speechshield/, ''),
       },
-      '/asr': { target: 'http://127.0.0.1:8010', changeOrigin: true },
       '/results': { target: 'http://127.0.0.1:8010', changeOrigin: true },
     },
   },
